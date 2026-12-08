@@ -1,91 +1,105 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -Eeuo pipefail
 
+UPSTREAM_REPO="${UPSTREAM_REPO:-RepthonAr}"
+UPSTREAM_REPO_BRANCH="${UPSTREAM_REPO_BRANCH:-web}"
 
-_get_ziplink () {
-    local regex
-    regex='(https?)://github.com/.+/.+'
-    if [[ $UPSTREAM_REPO == "RepthonAr" ]]
-    then
-        echo "aHR0cHM6Ly9naXRodWIuY29tL1RoZVJlcHRob24vUmVwdGhvbkFyL2FyY2hpdmUvd2ViLnppcA==" | base64 -d
-    elif [[ $UPSTREAM_REPO =~ $regex ]]
-    then
-        if [[ $UPSTREAM_REPO_BRANCH ]]
-        then
-            echo "${UPSTREAM_REPO}/archive/${UPSTREAM_REPO_BRANCH}.zip"
-        else
-            echo "${UPSTREAM_REPO}/archive/web.zip"
-        fi
+_get_ziplink() {
+    local repo="$UPSTREAM_REPO"
+    local branch="$UPSTREAM_REPO_BRANCH"
+
+    if [[ "$repo" == "RepthonAr" ]]; then
+        echo "https://github.com/TheRepthon/RepthonAr/archive/${branch}.zip"
+    elif [[ "$repo" =~ ^https?://github.com/.+/.+ ]]; then
+        echo "${repo%/}/archive/${branch}.zip"
     else
-        echo "aHR0cHM6Ly9naXRodWIuY29tL1RoZVJlcHRob24vUmVwdGhvbkFyL2FyY2hpdmUvd2ViLnppcA==" | base64 -d
+        echo "https://github.com/TheRepthon/RepthonAr/archive/${branch}.zip"
     fi
 }
 
-_get_repolink () {
-    local regex
-    local rlink
-    regex='(https?)://github.com/.+/.+'
-    if [[ $UPSTREAM_REPO == "RepthonAr" ]]
-    then
-        rlink=`echo "aHR0cHM6Ly9naXRodWIuY29tL0Fyd2EtQmFxaXIvQXJ3YS1EZXBsb3kuZ2l0" | base64 -d`
-    elif [[ $UPSTREAM_REPO =~ $regex ]]
-    then
-        rlink=`echo "${UPSTREAM_REPO}"`
+_get_repolink() {
+    if [[ "$UPSTREAM_REPO" == "RepthonAr" ]]; then
+        echo "https://github.com/Arwa-Baqir/Arwa-Deploy.git"
+    elif [[ "$UPSTREAM_REPO" =~ ^https?://github.com/.+/.+ ]]; then
+        echo "$UPSTREAM_REPO"
     else
-        rlink=`echo "aHR0cHM6Ly9naXRodWIuY29tL0Fyd2EtQmFxaXIvQXJ3YS1EZXBsb3kuZ2l0" | base64 -d`
+        echo "https://github.com/Arwa-Baqir/Arwa-Deploy.git"
     fi
-    echo "$rlink"
 }
 
+_sync_git() {
+    local repo_dir="$1"
+    local repo_url="$2"
+    local branch="$3"
 
-_run_python_code() {
-    python3${pVer%.*} -c "$1"
-}
-
-_run_catpack_git() {
-    $(_run_python_code 'from git import Repo
+    python3 - "$repo_dir" "$repo_url" "$branch" <<'PY'
 import sys
-OFFICIAL_UPSTREAM_REPO = "https://github.com/Arwa-Baqir/Arwa-Deploy.git"
-ACTIVE_BRANCH_NAME = "web"
-repo = Repo.init()
-origin = repo.create_remote("temponame", OFFICIAL_UPSTREAM_REPO)
-origin.fetch()
-repo.create_head(ACTIVE_BRANCH_NAME, origin.refs[ACTIVE_BRANCH_NAME])
-repo.heads[ACTIVE_BRANCH_NAME].checkout(True) ')
+from git import Repo
+
+repo_dir, repo_url, branch = sys.argv[1:4]
+repo = Repo.init(repo_dir)
+
+if "temponame" in [r.name for r in repo.remotes]:
+    remote = repo.remotes["temponame"]
+    remote.set_url(repo_url)
+else:
+    remote = repo.create_remote("temponame", repo_url)
+
+remote.fetch()
+remote_branch = remote.refs[branch]
+
+if branch in repo.heads:
+    local_branch = repo.heads[branch]
+    local_branch.set_commit(remote_branch.commit)
+else:
+    local_branch = repo.create_head(branch, remote_branch)
+
+local_branch.checkout(force=True)
+PY
 }
 
-_run_cat_git() {
-    local repolink=$(_get_repolink)
-    $(_run_python_code 'from git import Repo
-import sys
-OFFICIAL_UPSTREAM_REPO="'$repolink'"
-ACTIVE_BRANCH_NAME = "'$UPSTREAM_REPO_BRANCH'" or "web"
-repo = Repo.init()
-origin = repo.create_remote("temponame", OFFICIAL_UPSTREAM_REPO)
-origin.fetch()
-repo.create_head(ACTIVE_BRANCH_NAME, origin.refs[ACTIVE_BRANCH_NAME])
-repo.heads[ACTIVE_BRANCH_NAME].checkout(True) ')
-}
+_set_bot() {
+    local zippath="web.zip"
+    local catpath
+    local zip_url
+    local repo_url
 
-_set_bot () {
-    local zippath
-    zippath="web.zip"
+    zip_url="$(_get_ziplink)"
+    repo_url="$(_get_repolink)"
+
     echo "⌭ جاري تنزيل اكواد السورس ⌭"
-    wget -q $(_get_ziplink) -O "$zippath"
+    wget -q "$zip_url" -O "$zippath"
+
     echo "⌭ تفريغ البيانات ⌭"
-    CATPATH=$(zipinfo -1 "$zippath" | grep -v "/.");
-    unzip -qq "$zippath"
-    echo "⌭ تـم التفريـغ ⌭"
-    echo "⌭ يتم التنظيف ⌭"
-    rm -rf "$zippath"
-    sleep 5
-    _run_catpack_git
-    cd $CATPATH
-    _run_cat_git
+    catpath="$(zipinfo -1 "$zippath" | awk -F/ 'NF {print $1; exit}')"
+
+    if [[ -z "$catpath" ]]; then
+        echo "خطأ: ملف ZIP فارغ أو غير صالح"
+        exit 1
+    fi
+
+    rm -rf "$catpath"
+    unzip -oq "$zippath"
+    rm -f "$zippath"
+
+    echo "⌭ تم التفريغ ⌭"
+    echo "⌭ تحديث ملفات المنصة ⌭"
+
+    _sync_git "." "https://github.com/Arwa-Baqir/Arwa-Deploy.git" "web"
+
+    cd "$catpath"
+
+    echo "⌭ تحديث ملفات Repthon ⌭"
+    _sync_git "." "$repo_url" "$UPSTREAM_REPO_BRANCH"
+
+    echo "⌭ تحديث المتطلبات ⌭"
     python3 ../setup/updater.py ../requirements.txt requirements.txt
-    chmod -R 755 bin
-    echo "⌭ جـاري بـدء تنصيـب ريبـــثون ⌭"
-    echo "
-    "
+
+    if [[ -d bin ]]; then
+        chmod -R 755 bin
+    fi
+
+    echo "⌭ جاري بدء Repthon ⌭"
     python3 -m repthon
 }
 
